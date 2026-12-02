@@ -82,3 +82,9 @@ dialog .actions { margin-top: 18px; }
 .alarmBox { background: var(--surface); border-radius: var(--radius); padding: 24px; width: min(380px, 90vw); text-align: center; animation: pop .4s ease; }
 .alarmBox .big { color: var(--accent); font-size: 2rem; }
 @keyframes pop { from { transform: scale(.85); opacity: 0; } }
+
+.grid2 { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px 10px; margin-bottom: 8px; }
+.grid2 label { display: flex; flex-direction: column; gap: 4px; font-size: .8rem; color: var(--muted); }
+.grid2 input { width: 100%; min-width: 0; }
+.pair { display: flex; align-items: center; gap: 6px; }
+.mission .small { text-align: left; margin-top: 8px; }

@@ -44,6 +44,22 @@
   </div>
   <p id="hint" class="muted small"></p>
 
+  <section class="card mission">
+    <h2>Mission Pass</h2>
+    <div class="grid2">
+      <label>Points now<input id="mpPoints" type="number" min="0" inputmode="numeric"></label>
+      <label>Goal<input id="mpGoal" type="number" min="1" inputmode="numeric"></label>
+      <label>Points per show<input id="mpPerShow" type="number" min="0" inputmode="numeric" placeholder="from your last show"></label>
+      <label>Daily bonus<span class="pair"><input id="mpBonus" type="number" min="0" inputmode="numeric"> × <input id="mpBonusShows" type="number" min="0" max="20" inputmode="numeric"></span></label>
+    </div>
+    <div class="status">
+      <div class="row"><span class="muted">Shows left</span><strong id="mpShows">—</strong></div>
+      <div class="row"><span class="muted">Soonest finish</span><strong id="mpFinish">—</strong></div>
+      <div class="row"><span class="muted">Pass ends</span><span id="mpEnds">—</span></div>
+    </div>
+    <p id="mpVerdict" class="muted small"></p>
+  </section>
+
   <section class="card">
     <h2>Recent shows</h2>
     <ol id="history" class="history"></ol>

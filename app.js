@@ -25,12 +25,13 @@ const defaults = {
   tier: 'none', caps: {}, regen: 30, target: 5,
   sound: true, notify: true, capWarn: true, theme: 'vs',
   firedReady: null, firedCap: null, snoozeUntil: null,
+  mp: { month: null, points: 0, goal: 12000, perShow: 0, bonus: 10, bonusShows: 3, bonusDay: null, bonusUsed: 0 },
 };
 
 let state = load();
 
 function load() {
-  try { return { ...defaults, ...JSON.parse(localStorage.getItem(KEY)) }; }
+  try { const s = JSON.parse(localStorage.getItem(KEY)) || {}; return { ...defaults, ...s, mp: { ...defaults.mp, ...s.mp } }; }
   catch { return { ...defaults }; }
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
@@ -72,6 +73,8 @@ function fmtTime(t) {
   return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + time;
 }
 
+const fmtDate = t => new Date(t).toLocaleString([], { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+
 function render() {
   const now = Date.now();
   const e = energyAt(now);
@@ -96,6 +99,7 @@ function render() {
 
   document.title = e == null ? 'Natburn' : ready ? '✨ Ready — Natburn' : fmtDur(rt - now) + ' — Natburn';
   checkAlarms(now);
+  renderMission(now);
 }
 
 function renderHistory() {
@@ -199,6 +203,7 @@ $('burn').onclick = () => {
   state.history.unshift({ t: now, had: e == null ? null : Math.floor(e + 1e-9) });
   state.history = state.history.slice(0, 50);
   state.lastPlayed = now;
+  awardShowPoints(now);
   setAnchor(Math.max(0, (e ?? state.target) - state.target));
   renderHistory();
   $('hint').textContent = 'Alarm set for ' + fmtTime(readyTime()) + '. Keep this open, or add it to your calendar so your phone rings even when it’s closed.';
@@ -313,6 +318,77 @@ $('reset').onclick = () => {
 };
 $('openSettings').onclick = () => { fillSettings(); $('settings').showModal(); };
 $('settings').addEventListener('close', () => { render(); fillSettings(); });
+
+// --- mission pass ---
+const monthKey = t => { const d = new Date(t); return d.getFullYear() + '-' + d.getMonth(); };
+const dayKey = t => new Date(t).toDateString();
+// Passes run for the calendar month; this uses local time, the server may reset at a different hour.
+const passEnd = t => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() - 1; };
+
+function rollMonth(now) {
+  if (state.mp.month !== monthKey(now)) { state.mp.month = monthKey(now); state.mp.points = 0; save(); }
+}
+
+function bonusFor(usedToday) { return usedToday < state.mp.bonusShows ? state.mp.bonus : 0; }
+
+function simulateMission(now) {
+  const mp = state.mp, need = mp.goal - mp.points;
+  if (need <= 0) return { shows: 0, finish: now };
+  if (mp.perShow <= 0) return null;
+  const e0 = energyAt(now) ?? 0;
+  let points = 0, shows = 0;
+  let day = dayKey(now), used = mp.bonusDay === day ? mp.bonusUsed : 0;
+  while (points < need && shows < 5000) {
+    shows++;
+    const t = Math.max(now, now + (shows * state.target - e0) * regenMs());
+    if (dayKey(t) !== day) { day = dayKey(t); used = 0; }
+    points += mp.perShow + bonusFor(used);
+    used++;
+    if (points >= need) return { shows, finish: t };
+  }
+  return null;
+}
+
+function renderMission(now) {
+  rollMonth(now);
+  const mp = state.mp, end = passEnd(now);
+  for (const [id, k] of [['mpPoints', 'points'], ['mpGoal', 'goal'], ['mpPerShow', 'perShow'], ['mpBonus', 'bonus'], ['mpBonusShows', 'bonusShows']]) {
+    if (document.activeElement !== $(id)) $(id).value = mp[k] || (k === 'perShow' ? '' : mp[k]);
+  }
+  $('mpEnds').textContent = fmtDate(end) + ' (in ' + Math.ceil((end - now) / 86400000) + ' days)';
+  const r = simulateMission(now);
+  if (mp.points >= mp.goal) {
+    $('mpShows').textContent = '0'; $('mpFinish').textContent = 'Done!'; $('mpVerdict').textContent = 'Pass complete 🎉';
+  } else if (!r) {
+    $('mpShows').textContent = $('mpFinish').textContent = '—';
+    $('mpVerdict').textContent = 'Enter how many points a show gives you (check the pass after your next show).';
+  } else {
+    $('mpShows').textContent = r.shows;
+    $('mpFinish').textContent = r.finish <= now ? 'now' : fmtDate(r.finish);
+    const spare = end - r.finish;
+    $('mpVerdict').textContent = spare >= 0
+      ? `Natburning ${state.target} every ${fmtHours(state.target * state.regen)} gets you there with ${fmtSpare(spare)} to spare.`
+      : `Natburning alone won't finish before the pass ends — you're about ${Math.ceil(-spare / (state.target * regenMs()))} shows short.`;
+  }
+}
+const fmtHours = mins => (mins % 60 ? (mins / 60).toFixed(1) : mins / 60) + 'h';
+function fmtSpare(ms) {
+  const d = Math.floor(ms / 86400000), h = Math.floor(ms / 3600000) % 24;
+  return d ? d + 'd ' + h + 'h' : h + 'h';
+}
+
+function awardShowPoints(now) {
+  rollMonth(now);
+  const mp = state.mp, day = dayKey(now);
+  if (mp.bonusDay !== day) { mp.bonusDay = day; mp.bonusUsed = 0; }
+  if (!mp.perShow) return;
+  mp.points += mp.perShow + bonusFor(mp.bonusUsed);
+  mp.bonusUsed++;
+}
+
+for (const [id, k, max] of [['mpPoints', 'points', 99999], ['mpGoal', 'goal', 99999], ['mpPerShow', 'perShow', 9999], ['mpBonus', 'bonus', 9999], ['mpBonusShows', 'bonusShows', 20]]) {
+  $(id).onchange = () => { state.mp[k] = clampInt($(id).value, 0, max, state.mp[k]); save(); render(); };
+}
 
 // --- boot ---
 buildSettings();
