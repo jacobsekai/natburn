@@ -1,0 +1,326 @@
+'use strict';
+
+const KEY = 'natburn.v1';
+const MIN = 60000;
+
+const TIERS = [
+  { id: 'none', name: 'No pass', cap: 25 },
+  { id: 'basic', name: 'Basic', cap: 25 },
+  { id: 'standard', name: 'Standard (Colorful+)', cap: 25 },
+  { id: 'deluxe', name: 'Deluxe', cap: 50 },
+  { id: 'precious', name: 'Precious', cap: 50 },
+];
+
+const THEMES = [
+  { id: 'vs', name: 'VIRTUAL SINGER', accent: '#33ccbb', accent2: '#dcf7f3', bg: '#f3fbfa', surface: '#ffffff', text: '#1d2b2a', muted: '#5f7472', onAccent: '#0d2a27' },
+  { id: 'ln', name: 'Leo/need', accent: '#4455dd', accent2: '#e0e4ff', bg: '#f2f4ff', surface: '#ffffff', text: '#1b1f3a', muted: '#5d6386', onAccent: '#ffffff' },
+  { id: 'mmj', name: 'MORE MORE JUMP!', accent: '#88dd44', accent2: '#e9f9da', bg: '#f6fdf0', surface: '#ffffff', text: '#22321a', muted: '#62735a', onAccent: '#1f3310' },
+  { id: 'vbs', name: 'Vivid BAD SQUAD', accent: '#ee1166', accent2: '#3a1a28', bg: '#141016', surface: '#221b24', text: '#f6eef2', muted: '#b39aa8', onAccent: '#ffffff' },
+  { id: 'wxs', name: 'Wonderlands×Showtime', accent: '#ff9900', accent2: '#ffecc9', bg: '#fff8ec', surface: '#ffffff', text: '#3a2606', muted: '#806645', onAccent: '#2b1a00' },
+  { id: 'n25', name: 'Nightcord at 25:00', accent: '#884499', accent2: '#35263f', bg: '#120e17', surface: '#1e1826', text: '#ece6f2', muted: '#a597b3', onAccent: '#ffffff' },
+];
+
+const defaults = {
+  anchorT: null, anchorE: 0, lastPlayed: null, history: [],
+  tier: 'none', caps: {}, regen: 30, target: 5,
+  sound: true, notify: true, capWarn: true, theme: 'vs',
+  firedReady: null, firedCap: null, snoozeUntil: null,
+};
+
+let state = load();
+
+function load() {
+  try { return { ...defaults, ...JSON.parse(localStorage.getItem(KEY)) }; }
+  catch { return { ...defaults }; }
+}
+function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
+
+const $ = id => document.getElementById(id);
+const cap = () => state.caps[state.tier] ?? TIERS.find(t => t.id === state.tier).cap;
+const regenMs = () => state.regen * MIN;
+
+// Energy is tracked as a fraction so partial progress toward the next point survives a burn.
+function energyAt(t) {
+  if (state.anchorT == null) return null;
+  const c = cap();
+  if (state.anchorE >= c) return state.anchorE;
+  return Math.min(c, state.anchorE + (t - state.anchorT) / regenMs());
+}
+function timeFor(level) {
+  if (state.anchorT == null || state.anchorE >= level) return null;
+  return state.anchorT + (level - state.anchorE) * regenMs();
+}
+const readyTime = () => timeFor(state.target);
+const capTime = () => timeFor(cap());
+
+function fmtDur(ms) {
+  const s = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(s / 3600), m = Math.floor(s / 60) % 60, sec = s % 60;
+  return (h ? h + ':' + String(m).padStart(2, '0') : m) + ':' + String(sec).padStart(2, '0');
+}
+function fmtAgo(ms) {
+  const m = Math.floor(ms / MIN);
+  if (m < 1) return 'just now';
+  if (m < 60) return m + 'm ago';
+  const h = Math.floor(m / 60);
+  if (h < 48) return h + 'h ' + (m % 60) + 'm ago';
+  return Math.floor(h / 24) + ' days ago';
+}
+function fmtTime(t) {
+  const d = new Date(t), now = new Date();
+  const time = d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  return d.toDateString() === now.toDateString() ? time : d.toLocaleDateString([], { weekday: 'short' }) + ' ' + time;
+}
+
+function render() {
+  const now = Date.now();
+  const e = energyAt(now);
+  const whole = e == null ? 0 : Math.floor(e + 1e-9);
+  $('energyNow').textContent = e == null ? '?' : whole;
+  $('energyCap').textContent = cap();
+  $('ringTarget').textContent = state.target;
+  $('targetLbl').textContent = state.target;
+  $('ring').style.setProperty('--p', e == null ? 0 : Math.min(100, (e / state.target) * 100));
+
+  if (e == null) $('nextTick').textContent = 'Tap "I just natburned" after a show, or set your energy.';
+  else if (e >= cap()) $('nextTick').textContent = 'At cap — natural regen is being wasted!';
+  else $('nextTick').textContent = 'Next +1 in ' + fmtDur((1 - (e - Math.floor(e + 1e-9))) * regenMs());
+
+  const rt = readyTime(), ct = capTime();
+  const ready = e != null && e >= state.target;
+  document.querySelector('.status').classList.toggle('ready', ready);
+  $('readyIn').textContent = e == null ? '—' : ready ? 'Ready now!' : fmtDur(rt - now);
+  $('readyAt').textContent = rt ? fmtTime(rt) : ready ? 'now' : '—';
+  $('fullAt').textContent = e == null ? '—' : ct ? fmtTime(ct) + ' (in ' + fmtDur(ct - now) + ')' : 'full';
+  $('lastPlayed').textContent = state.lastPlayed ? fmtAgo(now - state.lastPlayed) + ' · ' + fmtTime(state.lastPlayed) : 'never';
+
+  document.title = e == null ? 'Natburn' : ready ? '✨ Ready — Natburn' : fmtDur(rt - now) + ' — Natburn';
+  checkAlarms(now);
+}
+
+function renderHistory() {
+  $('history').innerHTML = '';
+  for (const h of state.history.slice(0, 10)) {
+    const li = document.createElement('li');
+    li.textContent = fmtTime(h.t) + (h.had != null ? ' — had ' + h.had : '');
+    $('history').append(li);
+  }
+}
+
+// --- alarms ---
+let audio, ringing, nextTimer;
+
+function unlockAudio() {
+  if (!audio) audio = new (window.AudioContext || window.webkitAudioContext)();
+  if (audio.state === 'suspended') audio.resume();
+}
+function chime() {
+  if (!audio) return;
+  const t0 = audio.currentTime;
+  [784, 988, 1175, 1568].forEach((f, i) => {
+    const o = audio.createOscillator(), g = audio.createGain();
+    o.type = 'triangle'; o.frequency.value = f;
+    const t = t0 + i * 0.14;
+    g.gain.setValueAtTime(0.0001, t);
+    g.gain.exponentialRampToValueAtTime(0.35, t + 0.02);
+    g.gain.exponentialRampToValueAtTime(0.0001, t + 0.5);
+    o.connect(g).connect(audio.destination);
+    o.start(t); o.stop(t + 0.55);
+  });
+}
+function startRinging() {
+  stopRinging();
+  let n = 0;
+  chime();
+  ringing = setInterval(() => (++n >= 20 ? stopRinging() : chime()), 2500);
+}
+function stopRinging() { clearInterval(ringing); ringing = null; }
+
+async function notify(title, body) {
+  if (!state.notify || !('Notification' in window) || Notification.permission !== 'granted') return;
+  const opts = { body, icon: 'icon-192.png', tag: 'natburn', renotify: true, requireInteraction: true };
+  try {
+    const reg = await navigator.serviceWorker?.getRegistration();
+    if (reg) return reg.showNotification(title, opts);
+    new Notification(title, opts);
+  } catch { /* notifications are best-effort */ }
+}
+
+function fire(kind, at, now) {
+  const late = now - at > 15 * MIN;
+  const title = kind === 'ready' ? 'Show ready!' : 'Live bonus is full!';
+  const body = kind === 'ready'
+    ? `You have ${state.target} live bonus — go play a show.`
+    : `You've hit the cap of ${cap()}. Natburn now or regen goes to waste.`;
+  $('alarmTitle').textContent = title;
+  $('alarmText').textContent = body;
+  $('alarm').hidden = false;
+  if (state.sound && !late) startRinging();
+  if (!late) notify(title, body);
+}
+
+function checkAlarms(now) {
+  if (state.snoozeUntil && now < state.snoozeUntil) return;
+  const rt = readyTime(), ct = capTime();
+  const e = energyAt(now);
+  if (e == null) return;
+  const readyAt = rt ?? state.anchorT;
+  if (e >= state.target && state.firedReady !== readyAt) {
+    state.firedReady = readyAt; state.snoozeUntil = null; save();
+    fire('ready', readyAt, now);
+  } else if (state.capWarn && e >= cap() && state.firedCap !== (ct ?? state.anchorT)) {
+    state.firedCap = ct ?? state.anchorT; state.snoozeUntil = null; save();
+    fire('cap', state.firedCap, now);
+  }
+}
+
+// Background tabs throttle setInterval, so also wake exactly at the next event.
+function scheduleNext() {
+  clearTimeout(nextTimer);
+  const now = Date.now();
+  const next = [readyTime(), state.capWarn ? capTime() : null, state.snoozeUntil].filter(t => t && t > now);
+  if (next.length) nextTimer = setTimeout(() => { render(); scheduleNext(); }, Math.min(...next) - now + 50);
+}
+
+// --- actions ---
+function setAnchor(e) {
+  state.anchorT = Date.now();
+  state.anchorE = e;
+  state.firedReady = state.firedCap = state.snoozeUntil = null;
+  if (state.anchorE >= state.target) state.firedReady = state.anchorT;
+  if (state.anchorE >= cap()) state.firedCap = state.anchorT;
+  save(); render(); scheduleNext();
+}
+
+$('burn').onclick = () => {
+  unlockAudio();
+  const now = Date.now();
+  const e = energyAt(now);
+  state.history.unshift({ t: now, had: e == null ? null : Math.floor(e + 1e-9) });
+  state.history = state.history.slice(0, 50);
+  state.lastPlayed = now;
+  setAnchor(Math.max(0, (e ?? state.target) - state.target));
+  renderHistory();
+  $('hint').textContent = 'Alarm set for ' + fmtTime(readyTime()) + '. Keep this open, or add it to your calendar so your phone rings even when it’s closed.';
+  if (state.notify && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
+};
+
+$('fixEnergy').onclick = () => {
+  const e = energyAt(Date.now());
+  $('fixValue').value = e == null ? 0 : Math.floor(e + 1e-9);
+  $('fixDialog').showModal();
+};
+$('fixDialog').addEventListener('close', () => {
+  if ($('fixDialog').returnValue !== 'ok') return;
+  const v = Math.max(0, Math.min(999, parseInt($('fixValue').value, 10) || 0));
+  const e = energyAt(Date.now());
+  const frac = e == null || v >= cap() ? 0 : e - Math.floor(e + 1e-9);
+  unlockAudio();
+  setAnchor(v + frac);
+});
+
+$('dismiss').onclick = () => { stopRinging(); $('alarm').hidden = true; };
+$('snooze').onclick = () => {
+  stopRinging(); $('alarm').hidden = true;
+  state.snoozeUntil = Date.now() + 5 * MIN;
+  state.firedReady = state.firedCap = null;
+  save(); scheduleNext();
+};
+
+function icsDate(t) { return new Date(t).toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, ''); }
+function icsEvent(t, summary, desc) {
+  return [
+    'BEGIN:VEVENT', 'UID:' + t + '-' + summary.length + '@natburn', 'DTSTAMP:' + icsDate(Date.now()),
+    'DTSTART:' + icsDate(t), 'DTEND:' + icsDate(t + 5 * MIN), 'SUMMARY:' + summary, 'DESCRIPTION:' + desc,
+    'BEGIN:VALARM', 'ACTION:DISPLAY', 'DESCRIPTION:' + summary, 'TRIGGER:PT0S', 'END:VALARM', 'END:VEVENT',
+  ];
+}
+$('calendar').onclick = () => {
+  const rt = readyTime(), ct = state.capWarn ? capTime() : null;
+  if (!rt && !ct) { $('hint').textContent = 'Nothing to schedule — you already have enough for a show.'; return; }
+  const lines = ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//Natburn//EN', 'CALSCALE:GREGORIAN'];
+  if (rt) lines.push(...icsEvent(rt, 'PJSK: show ready', `${state.target} live bonus ready — go natburn`));
+  if (ct) lines.push(...icsEvent(ct, 'PJSK: live bonus full', `Live bonus hit the cap of ${cap()}`));
+  lines.push('END:VCALENDAR');
+  const blob = new Blob([lines.join('\r\n')], { type: 'text/calendar' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = 'natburn.ics';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+};
+
+// --- settings ---
+function applyTheme() {
+  const th = THEMES.find(t => t.id === state.theme) || THEMES[0];
+  for (const k of ['accent', 'accent2', 'bg', 'surface', 'text', 'muted', 'onAccent']) {
+    document.documentElement.style.setProperty('--' + k, th[k]);
+  }
+  document.querySelector('meta[name=theme-color]').content = th.accent;
+  document.querySelectorAll('.themes button').forEach(b => b.setAttribute('aria-pressed', b.dataset.id === th.id));
+}
+
+function buildSettings() {
+  $('tier').innerHTML = TIERS.map(t => `<option value="${t.id}">${t.name}</option>`).join('');
+  $('themes').innerHTML = '';
+  for (const th of THEMES) {
+    const b = document.createElement('button');
+    b.type = 'button'; b.dataset.id = th.id;
+    b.innerHTML = `<span class="swatch" style="background:${th.accent}"></span>`;
+    b.append(th.name);
+    b.onclick = () => { state.theme = th.id; save(); applyTheme(); };
+    $('themes').append(b);
+  }
+}
+function fillSettings() {
+  $('tier').value = state.tier;
+  $('cap').value = cap();
+  $('regen').value = state.regen;
+  $('target').value = state.target;
+  $('sound').checked = state.sound;
+  $('notify').checked = state.notify;
+  $('capWarn').checked = state.capWarn;
+}
+
+// Changing tier/cap/regen re-anchors at the current energy so past progress is kept.
+function reanchor(change) {
+  const now = Date.now(), e = energyAt(now);
+  change();
+  if (e != null) {
+    state.anchorT = now; state.anchorE = e;
+    if (e >= state.target) state.firedReady = now;
+    if (e >= cap()) state.firedCap = now;
+  }
+  save(); render(); scheduleNext();
+}
+const clampInt = (v, lo, hi, fb) => { const n = parseInt(v, 10); return Number.isFinite(n) ? Math.max(lo, Math.min(hi, n)) : fb; };
+
+$('tier').onchange = () => { reanchor(() => { state.tier = $('tier').value; }); $('cap').value = cap(); };
+$('cap').onchange = () => reanchor(() => { state.caps[state.tier] = clampInt($('cap').value, 1, 999, cap()); });
+$('regen').onchange = () => reanchor(() => { state.regen = clampInt($('regen').value, 1, 600, state.regen); });
+$('target').onchange = () => reanchor(() => { state.target = clampInt($('target').value, 1, 10, state.target); });
+$('sound').onchange = () => { state.sound = $('sound').checked; if (state.sound) { unlockAudio(); chime(); } save(); };
+$('notify').onchange = async () => {
+  state.notify = $('notify').checked; save();
+  if (state.notify && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
+};
+$('capWarn').onchange = () => { state.capWarn = $('capWarn').checked; save(); scheduleNext(); };
+$('reset').onclick = () => {
+  if (!confirm('Clear your timer, history and settings?')) return;
+  localStorage.removeItem(KEY);
+  state = load();
+  applyTheme(); fillSettings(); renderHistory(); render(); scheduleNext();
+};
+$('openSettings').onclick = () => { fillSettings(); $('settings').showModal(); };
+$('settings').addEventListener('close', () => { render(); fillSettings(); });
+
+// --- boot ---
+buildSettings();
+applyTheme();
+renderHistory();
+render();
+scheduleNext();
+setInterval(render, 1000);
+document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
+document.addEventListener('pointerdown', unlockAudio, { once: true });
+if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');
