@@ -51,14 +51,19 @@
       <label>Points now<input id="mpPoints" type="number" min="0" inputmode="numeric"></label>
       <label>Goal<input id="mpGoal" type="number" min="1" inputmode="numeric"></label>
       <label>Points per show<input id="mpPerShow" type="number" min="0" inputmode="numeric" placeholder="from your last show"></label>
-      <label>Daily bonus<span class="pair"><input id="mpBonus" type="number" min="0" inputmode="numeric"> × <input id="mpBonusShows" type="number" min="0" max="20" inputmode="numeric"></span></label>
+      <label>Daily bonus (Multi/Cheerful)<span class="pair"><input id="mpBonus" type="number" min="0" inputmode="numeric"> × <input id="mpBonusShows" type="number" min="0" max="20" inputmode="numeric"></span></label>
+      <label class="wide">Event mission points still to come this month<input id="mpMissions" type="number" min="0" inputmode="numeric" placeholder="0"></label>
+      <label class="wide">Claimed event mission points<span class="pair"><input id="mpClaim" type="number" min="0" inputmode="numeric" placeholder="amount"><button id="mpClaimBtn" type="button">Add</button></span></label>
     </div>
     <div class="status">
       <div class="row"><span class="muted">Shows left</span><strong id="mpShows">—</strong></div>
       <div class="row"><span class="muted">Soonest finish</span><strong id="mpFinish">—</strong></div>
       <div class="row"><span class="muted">Pass ends</span><span id="mpEnds">—</span></div>
+      <div class="row"><span class="muted">Projected by end</span><span id="mpProjected">—</span></div>
+      <div class="row"><span class="muted">Extra cans needed</span><strong id="mpCans">—</strong></div>
     </div>
     <p id="mpVerdict" class="muted small"></p>
+    <button id="canShow" type="button" class="wideBtn">I played a show with a can</button>
   </section>
 
   <section class="card event">

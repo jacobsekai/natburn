@@ -27,7 +27,7 @@ const defaults = {
   firedReady: null, firedCap: null, snoozeUntil: null,
   quiet: false, quietStart: '23:00', quietEnd: '08:00', firedBed: null,
   ev: { end: '', points: 0, goal: 0, perShow: 0 },
-  mp: { month: null, points: 0, goal: 12000, perShow: 0, bonus: 10, bonusShows: 3, bonusDay: null, bonusUsed: 0 },
+  mp: { month: null, points: 0, goal: 12000, perShow: 0, bonus: 10, bonusShows: 3, bonusDay: null, bonusUsed: 0, missions: 0 },
 };
 
 let state = load();
@@ -116,7 +116,7 @@ function renderHistory() {
   $('history').innerHTML = '';
   for (const h of state.history.slice(0, 10)) {
     const li = document.createElement('li');
-    li.textContent = fmtTime(h.t) + (h.had != null ? ' — had ' + h.had : '');
+    li.textContent = fmtTime(h.t) + (h.can ? ' — can show' : h.had != null ? ' — had ' + h.had : '');
     $('history').append(li);
   }
 }
@@ -392,45 +392,53 @@ function rollMonth(now) {
 
 function bonusFor(usedToday) { return usedToday < state.mp.bonusShows ? state.mp.bonus : 0; }
 
-function simulateMission(now) {
-  const mp = state.mp, need = mp.goal - mp.points;
-  if (need <= 0) return { shows: 0, finish: now };
+// Plays every natural show until the goal or the pass end; any shortfall is covered by live bonus cans.
+function projectMission(now) {
+  const mp = state.mp, end = passEnd(now);
   if (mp.perShow <= 0) return null;
+  const need = mp.goal - mp.points - mp.missions;
+  if (need <= 0) return { shows: 0, finish: now, projected: mp.points + mp.missions, extraBonus: 0 };
   const e0 = energyAt(now) ?? 0;
-  let points = 0, shows = 0;
-  let day = dayKey(now), used = mp.bonusDay === day ? mp.bonusUsed : 0;
-  while (points < need && shows < 5000) {
+  let points = 0, shows = 0, day = dayKey(now), used = mp.bonusDay === day ? mp.bonusUsed : 0;
+  while (true) {
+    const t = Math.max(now, now + ((shows + 1) * state.target - e0) * regenMs());
+    if (t > end) break;
     shows++;
-    const t = Math.max(now, now + (shows * state.target - e0) * regenMs());
     if (dayKey(t) !== day) { day = dayKey(t); used = 0; }
     points += mp.perShow + bonusFor(used);
     used++;
-    if (points >= need) return { shows, finish: t };
+    if (points >= need) return { shows, finish: t, projected: mp.goal, extraBonus: 0 };
   }
-  return null;
+  const extraShows = Math.ceil((need - points) / mp.perShow);
+  return { shows, extraShows, finish: null, projected: mp.points + mp.missions + points, extraBonus: extraShows * state.target };
+}
+
+function cansText(bonus) {
+  const large = Math.floor(bonus / 10), small = bonus % 10;
+  return [large && `${large} large`, small && `${small} small`].filter(Boolean).join(' + ');
 }
 
 function renderMission(now) {
   rollMonth(now);
   const mp = state.mp, end = passEnd(now);
-  for (const [id, k] of [['mpPoints', 'points'], ['mpGoal', 'goal'], ['mpPerShow', 'perShow'], ['mpBonus', 'bonus'], ['mpBonusShows', 'bonusShows']]) {
-    if (document.activeElement !== $(id)) $(id).value = mp[k] || (k === 'perShow' ? '' : mp[k]);
+  for (const [id, k] of [['mpPoints', 'points'], ['mpGoal', 'goal'], ['mpPerShow', 'perShow'], ['mpBonus', 'bonus'], ['mpBonusShows', 'bonusShows'], ['mpMissions', 'missions']]) {
+    if (document.activeElement !== $(id)) $(id).value = mp[k] || (k === 'perShow' || k === 'missions' ? '' : mp[k]);
   }
   $('mpEnds').textContent = fmtDate(end) + ' (in ' + Math.ceil((end - now) / 86400000) + ' days)';
-  const r = simulateMission(now);
-  if (mp.points >= mp.goal) {
-    $('mpShows').textContent = '0'; $('mpFinish').textContent = 'Done!'; $('mpVerdict').textContent = 'Pass complete 🎉';
-  } else if (!r) {
-    $('mpShows').textContent = $('mpFinish').textContent = '—';
-    $('mpVerdict').textContent = 'Enter how many points a show gives you (check the pass after your next show).';
-  } else {
-    $('mpShows').textContent = r.shows;
-    $('mpFinish').textContent = r.finish <= now ? 'now' : fmtDate(r.finish);
-    const spare = end - r.finish;
-    $('mpVerdict').textContent = spare >= 0
-      ? `Natburning ${state.target} every ${fmtHours(state.target * state.regen)} gets you there with ${fmtSpare(spare)} to spare.`
-      : `Natburning alone won't finish before the pass ends — you're about ${Math.ceil(-spare / (state.target * regenMs()))} shows short.`;
+  const r = projectMission(now);
+  const set = (shows, finish, projected, cans, verdict) => {
+    $('mpShows').textContent = shows; $('mpFinish').textContent = finish; $('mpProjected').textContent = projected;
+    $('mpCans').textContent = cans; $('mpVerdict').textContent = verdict;
+  };
+  if (mp.points >= mp.goal) return set('0', 'Done!', mp.points.toLocaleString(), '0', 'Pass complete 🎉');
+  if (!r) return set('—', '—', '—', '—', 'Enter how many points a show gives you (check the pass after your next show).');
+  const projected = Math.min(r.projected, mp.goal).toLocaleString() + ' / ' + mp.goal.toLocaleString();
+  if (r.finish != null) {
+    return set(r.shows, r.finish <= now ? 'now' : fmtDate(r.finish), projected, 'none',
+      `Natburning ${state.target} every ${fmtHours(state.target * state.regen)} maxes the pass with ${fmtSpare(end - r.finish)} to spare.`);
   }
+  set(`${r.shows} + ${r.extraShows} with cans`, 'needs cans', projected, cansText(r.extraBonus),
+    `Natburning${mp.missions ? ' plus event missions' : ''} gets you to ${r.projected.toLocaleString()}. To max out, play ${r.extraShows} more shows with cans: ${r.extraBonus} live bonus = ${cansText(r.extraBonus)} cans, or ${(r.extraBonus * 10).toLocaleString()} crystals.`);
 }
 const fmtHours = mins => (mins % 60 ? (mins / 60).toFixed(1) : mins / 60) + 'h';
 function fmtSpare(ms) {
@@ -447,9 +455,28 @@ function awardShowPoints(now) {
   mp.bonusUsed++;
 }
 
-for (const [id, k, max] of [['mpPoints', 'points', 99999], ['mpGoal', 'goal', 99999], ['mpPerShow', 'perShow', 9999], ['mpBonus', 'bonus', 9999], ['mpBonusShows', 'bonusShows', 20]]) {
+for (const [id, k, max] of [['mpPoints', 'points', 99999], ['mpGoal', 'goal', 99999], ['mpPerShow', 'perShow', 9999], ['mpBonus', 'bonus', 9999], ['mpBonusShows', 'bonusShows', 20], ['mpMissions', 'missions', 99999]]) {
   $(id).onchange = () => { state.mp[k] = clampInt($(id).value, 0, max, state.mp[k]); save(); render(); };
 }
+
+$('mpClaimBtn').onclick = () => {
+  const n = clampInt($('mpClaim').value, 0, 99999, 0);
+  if (!n) return;
+  state.mp.points += n;
+  state.mp.missions = Math.max(0, state.mp.missions - n);
+  $('mpClaim').value = '';
+  save(); render();
+};
+
+// Can shows earn points but don't touch natural regen, so the natburn timer is left alone.
+$('canShow').onclick = () => {
+  const now = Date.now();
+  awardShowPoints(now);
+  awardEventPoints(now);
+  state.history.unshift({ t: now, can: true });
+  state.history = state.history.slice(0, 50);
+  save(); renderHistory(); render();
+};
 
 // --- event ---
 const evEnd = () => (state.ev.end ? new Date(state.ev.end).getTime() : null);
