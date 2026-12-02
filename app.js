@@ -25,13 +25,15 @@ const defaults = {
   tier: 'none', caps: {}, regen: 30, target: 5,
   sound: true, notify: true, capWarn: true, theme: 'vs',
   firedReady: null, firedCap: null, snoozeUntil: null,
+  quiet: false, quietStart: '23:00', quietEnd: '08:00', firedBed: null,
+  ev: { end: '', points: 0, goal: 0, perShow: 0 },
   mp: { month: null, points: 0, goal: 12000, perShow: 0, bonus: 10, bonusShows: 3, bonusDay: null, bonusUsed: 0 },
 };
 
 let state = load();
 
 function load() {
-  try { const s = JSON.parse(localStorage.getItem(KEY)) || {}; return { ...defaults, ...s, mp: { ...defaults.mp, ...s.mp } }; }
+  try { const s = JSON.parse(localStorage.getItem(KEY)) || {}; return { ...defaults, ...s, mp: { ...defaults.mp, ...s.mp }, ev: { ...defaults.ev, ...s.ev } }; }
   catch { return { ...defaults }; }
 }
 function save() { localStorage.setItem(KEY, JSON.stringify(state)); }
@@ -97,9 +99,17 @@ function render() {
   $('fullAt').textContent = e == null ? '—' : ct ? fmtTime(ct) + ' (in ' + fmtDur(ct - now) + ')' : 'full';
   $('lastPlayed').textContent = state.lastPlayed ? fmtAgo(now - state.lastPlayed) + ' · ' + fmtTime(state.lastPlayed) : 'never';
 
+  const o = overnight(now);
+  $('overnightRow').hidden = !state.quiet;
+  $('overnight').classList.toggle('warn', !!o?.caps);
+  $('overnight').textContent = !o ? '—' : !o.caps ? 'won’t cap ✓'
+    : o.asleep ? 'caps at ' + fmtTime(o.capAt)
+    : `play ${o.burnNow} before ${fmtTime(o.sleep)}`;
+
   document.title = e == null ? 'Natburn' : ready ? '✨ Ready — Natburn' : fmtDur(rt - now) + ' — Natburn';
   checkAlarms(now);
   renderMission(now);
+  renderEvent(now);
 }
 
 function renderHistory() {
@@ -150,12 +160,42 @@ async function notify(title, body) {
   } catch { /* notifications are best-effort */ }
 }
 
+// --- quiet hours ---
+function occurrence(hm, t, dir) {
+  const [h, m] = hm.split(':').map(Number);
+  const d = new Date(t); d.setHours(h, m, 0, 0);
+  if (dir > 0 && d.getTime() < t) d.setDate(d.getDate() + 1);
+  if (dir < 0 && d.getTime() > t) d.setDate(d.getDate() - 1);
+  return d.getTime();
+}
+const inQuiet = t => state.quiet && occurrence(state.quietStart, t, -1) > occurrence(state.quietEnd, t, -1);
+
+// How many shows to play before sleep so energy doesn't cap before wake-up; null when quiet hours are off.
+function overnight(now) {
+  const e = energyAt(now);
+  if (!state.quiet || e == null) return null;
+  const asleep = inQuiet(now);
+  const sleep = asleep ? now : occurrence(state.quietStart, now, 1);
+  const wake = occurrence(state.quietEnd, sleep, 1);
+  const capAt = e >= cap() ? now : now + (cap() - e) * regenMs();
+  if (asleep) return { asleep, sleep, wake, capAt, caps: capAt < wake, burnNow: 0 };
+  const atSleep = Math.min(cap(), e + (sleep - now) / regenMs());
+  const safe = cap() - (wake - sleep) / regenMs();
+  const burnNow = Math.max(0, Math.ceil((atSleep - safe) / state.target));
+  return { asleep, sleep, wake, capAt, caps: burnNow > 0, burnNow };
+}
+
 function fire(kind, at, now) {
   const late = now - at > 15 * MIN;
-  const title = kind === 'ready' ? 'Show ready!' : 'Live bonus is full!';
-  const body = kind === 'ready'
-    ? `You have ${state.target} live bonus — go play a show.`
-    : `You've hit the cap of ${cap()}. Natburn now or regen goes to waste.`;
+  const whole = Math.floor((energyAt(now) ?? 0) + 1e-9);
+  const n = Math.floor(whole / state.target);
+  const o = kind === 'bed' ? overnight(now) : null;
+  const title = { ready: 'Show ready!', cap: 'Live bonus is full!', bed: 'Before you sleep…' }[kind];
+  const body = {
+    ready: n > 1 ? `You have ${whole} live bonus — ${n} shows ready.` : `You have ${whole} live bonus — go play a show.`,
+    cap: `You've hit the cap of ${cap()}. Natburn now or regen goes to waste.`,
+    bed: o && `You'll hit the cap while asleep. Play ${o.burnNow} show${o.burnNow === 1 ? '' : 's'} before ${fmtTime(o.sleep)} to avoid waste.`,
+  }[kind];
   $('alarmTitle').textContent = title;
   $('alarmText').textContent = body;
   $('alarm').hidden = false;
@@ -164,17 +204,25 @@ function fire(kind, at, now) {
 }
 
 function checkAlarms(now) {
-  if (state.snoozeUntil && now < state.snoozeUntil) return;
-  const rt = readyTime(), ct = capTime();
+  if (!$('alarm').hidden || (state.snoozeUntil && now < state.snoozeUntil)) return;
   const e = energyAt(now);
   if (e == null) return;
+  const nextSleep = state.quiet && !inQuiet(now) ? occurrence(state.quietStart, now, 1) : null;
+  if (nextSleep && nextSleep - now <= 30 * MIN && state.firedBed !== nextSleep && overnight(now).caps) {
+    state.firedBed = nextSleep; save();
+    return fire('bed', now, now);
+  }
+  if (inQuiet(now)) return;
+  // Alarms held back by quiet hours ring at wake-up as a morning summary.
+  const woke = state.quiet ? occurrence(state.quietEnd, now, -1) : 0;
+  const rt = readyTime(), ct = capTime();
   const readyAt = rt ?? state.anchorT;
   if (e >= state.target && state.firedReady !== readyAt) {
     state.firedReady = readyAt; state.snoozeUntil = null; save();
-    fire('ready', readyAt, now);
+    fire('ready', Math.max(readyAt, woke), now);
   } else if (state.capWarn && e >= cap() && state.firedCap !== (ct ?? state.anchorT)) {
     state.firedCap = ct ?? state.anchorT; state.snoozeUntil = null; save();
-    fire('cap', state.firedCap, now);
+    fire('cap', Math.max(state.firedCap, woke), now);
   }
 }
 
@@ -182,8 +230,10 @@ function checkAlarms(now) {
 function scheduleNext() {
   clearTimeout(nextTimer);
   const now = Date.now();
-  const next = [readyTime(), state.capWarn ? capTime() : null, state.snoozeUntil].filter(t => t && t > now);
-  if (next.length) nextTimer = setTimeout(() => { render(); scheduleNext(); }, Math.min(...next) - now + 50);
+  const next = [readyTime(), state.capWarn ? capTime() : null, state.snoozeUntil];
+  if (state.quiet) next.push(occurrence(state.quietEnd, now, 1), occurrence(state.quietStart, now, 1) - 30 * MIN);
+  const future = next.filter(t => t && t > now);
+  if (future.length) nextTimer = setTimeout(() => { render(); scheduleNext(); }, Math.min(...future) - now + 50);
 }
 
 // --- actions ---
@@ -204,9 +254,13 @@ $('burn').onclick = () => {
   state.history = state.history.slice(0, 50);
   state.lastPlayed = now;
   awardShowPoints(now);
+  awardEventPoints(now);
   setAnchor(Math.max(0, (e ?? state.target) - state.target));
   renderHistory();
-  $('hint').textContent = 'Alarm set for ' + fmtTime(readyTime()) + '. Keep this open, or add it to your calendar so your phone rings even when it’s closed.';
+  const rt = readyTime();
+  $('hint').textContent = rt
+    ? 'Alarm set for ' + fmtTime(rt) + '. Keep this open, or add it to your calendar so your phone rings even when it’s closed.'
+    : 'You still have enough for another show.';
   if (state.notify && 'Notification' in window && Notification.permission === 'default') Notification.requestPermission();
 };
 
@@ -285,6 +339,9 @@ function fillSettings() {
   $('sound').checked = state.sound;
   $('notify').checked = state.notify;
   $('capWarn').checked = state.capWarn;
+  $('quiet').checked = state.quiet;
+  $('quietStart').value = state.quietStart;
+  $('quietEnd').value = state.quietEnd;
 }
 
 // Changing tier/cap/regen re-anchors at the current energy so past progress is kept.
@@ -310,6 +367,10 @@ $('notify').onchange = async () => {
   if (state.notify && 'Notification' in window && Notification.permission === 'default') await Notification.requestPermission();
 };
 $('capWarn').onchange = () => { state.capWarn = $('capWarn').checked; save(); scheduleNext(); };
+$('quiet').onchange = () => { state.quiet = $('quiet').checked; save(); render(); scheduleNext(); };
+for (const id of ['quietStart', 'quietEnd']) {
+  $(id).onchange = () => { if ($(id).value) state[id] = $(id).value; save(); render(); scheduleNext(); };
+}
 $('reset').onclick = () => {
   if (!confirm('Clear your timer, history and settings?')) return;
   localStorage.removeItem(KEY);
@@ -388,6 +449,45 @@ function awardShowPoints(now) {
 
 for (const [id, k, max] of [['mpPoints', 'points', 99999], ['mpGoal', 'goal', 99999], ['mpPerShow', 'perShow', 9999], ['mpBonus', 'bonus', 9999], ['mpBonusShows', 'bonusShows', 20]]) {
   $(id).onchange = () => { state.mp[k] = clampInt($(id).value, 0, max, state.mp[k]); save(); render(); };
+}
+
+// --- event ---
+const evEnd = () => (state.ev.end ? new Date(state.ev.end).getTime() : null);
+
+function renderEvent(now) {
+  const ev = state.ev, end = evEnd();
+  for (const [id, k] of [['evPoints', 'points'], ['evGoal', 'goal'], ['evPerShow', 'perShow']]) {
+    if (document.activeElement !== $(id)) $(id).value = ev[k] || '';
+  }
+  if (document.activeElement !== $('evEnd')) $('evEnd').value = ev.end;
+  const set = (shows, finish, avail, verdict) => {
+    $('evShows').textContent = shows; $('evFinish').textContent = finish;
+    $('evAvail').textContent = avail; $('evVerdict').textContent = verdict;
+  };
+  if (!end || !ev.goal || !ev.perShow) return set('—', '—', '—', 'Enter the event end, your target and points per show.');
+  if (now >= end) return set('—', '—', '—', 'This event has ended.');
+  const need = ev.goal - ev.points;
+  if (need <= 0) return set('0', 'Done!', '—', 'Target reached 🎉');
+  const e0 = energyAt(now) ?? 0;
+  const shows = Math.ceil(need / ev.perShow);
+  const finish = Math.max(now, now + (shows * state.target - e0) * regenMs());
+  const liveBonusByEnd = e0 + (end - now) / regenMs();
+  const avail = Math.floor(liveBonusByEnd / state.target);
+  const extra = Math.ceil(shows * state.target - liveBonusByEnd);
+  set(shows, finish <= now ? 'now' : fmtDate(finish), avail,
+    finish <= end
+      ? `On track — natburning gets you there ${fmtSpare(end - finish)} before the event ends.`
+      : `Natburning alone falls ${shows - avail} shows short. You'd need about ${extra} extra live bonus from items.`);
+}
+
+for (const [id, k] of [['evPoints', 'points'], ['evGoal', 'goal'], ['evPerShow', 'perShow']]) {
+  $(id).onchange = () => { state.ev[k] = clampInt($(id).value, 0, 999999999, state.ev[k]); save(); render(); };
+}
+$('evEnd').onchange = () => { state.ev.end = $('evEnd').value; save(); render(); };
+
+function awardEventPoints(now) {
+  const end = evEnd();
+  if (end && now < end && state.ev.perShow) state.ev.points += state.ev.perShow;
 }
 
 // --- boot ---

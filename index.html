@@ -34,6 +34,7 @@
     <div class="row"><span class="muted">Show ready (<span id="targetLbl">5</span>)</span><strong id="readyIn">—</strong></div>
     <div class="row"><span class="muted">At</span><span id="readyAt">—</span></div>
     <div class="row"><span class="muted">Full cap</span><span id="fullAt">—</span></div>
+    <div class="row" id="overnightRow" hidden><span class="muted">Overnight</span><span id="overnight">—</span></div>
     <div class="row"><span class="muted">Last played</span><span id="lastPlayed">never</span></div>
   </section>
 
@@ -58,6 +59,22 @@
       <div class="row"><span class="muted">Pass ends</span><span id="mpEnds">—</span></div>
     </div>
     <p id="mpVerdict" class="muted small"></p>
+  </section>
+
+  <section class="card event">
+    <h2>Event</h2>
+    <div class="grid2">
+      <label class="wide">Event ends<input id="evEnd" type="datetime-local"></label>
+      <label>Points now<input id="evPoints" type="number" min="0" inputmode="numeric"></label>
+      <label>Target<input id="evGoal" type="number" min="0" inputmode="numeric"></label>
+      <label class="wide">Points per show (at your usual bonus)<input id="evPerShow" type="number" min="0" inputmode="numeric" placeholder="from your last show"></label>
+    </div>
+    <div class="status">
+      <div class="row"><span class="muted">Shows left</span><strong id="evShows">—</strong></div>
+      <div class="row"><span class="muted">Soonest finish</span><strong id="evFinish">—</strong></div>
+      <div class="row"><span class="muted">Natburn shows before end</span><span id="evAvail">—</span></div>
+    </div>
+    <p id="evVerdict" class="muted small"></p>
   </section>
 
   <section class="card">
@@ -87,6 +104,13 @@
     <label class="check"><input id="sound" type="checkbox"> Play a sound</label>
     <label class="check"><input id="notify" type="checkbox"> System notification</label>
     <label class="check"><input id="capWarn" type="checkbox"> Also warn when energy hits the cap</label>
+
+    <h3>Quiet hours</h3>
+    <label class="check"><input id="quiet" type="checkbox"> No alarms while I sleep</label>
+    <div class="pair quietTimes">
+      <label>From<input id="quietStart" type="time"></label>
+      <label>To<input id="quietEnd" type="time"></label>
+    </div>
 
     <h3>Theme</h3>
     <div id="themes" class="themes"></div>
