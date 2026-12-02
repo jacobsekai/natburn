@@ -26,8 +26,9 @@ const defaults = {
   sound: true, notify: true, capWarn: true, theme: 'vs',
   firedReady: null, firedCap: null, snoozeUntil: null,
   quiet: false, quietStart: '23:00', quietEnd: '08:00', firedBed: null,
-  ev: { end: '', points: 0, goal: 0, perShow: 0 },
-  mp: { month: null, points: 0, goal: 12000, perShow: 0, bonus: 10, bonusShows: 3, bonusDay: null, bonusUsed: 0, missions: 0 },
+  ev: { end: '', points: 0, goal: 0, perShow: 0, eventId: null },
+  server: 'en',
+  mp: { month: null, points: 0, goal: 12000, perShow: 0, bonus: 10, bonusShows: 3, bonusDay: null, bonusUsed: 0, missions: 0, auto: true, claimed: 0 },
 };
 
 let state = load();
@@ -339,6 +340,7 @@ function fillSettings() {
   $('sound').checked = state.sound;
   $('notify').checked = state.notify;
   $('capWarn').checked = state.capWarn;
+  $('server').value = state.server;
   $('quiet').checked = state.quiet;
   $('quietStart').value = state.quietStart;
   $('quietEnd').value = state.quietEnd;
@@ -387,7 +389,7 @@ const dayKey = t => new Date(t).toDateString();
 const passEnd = t => { const d = new Date(t); return new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime() - 1; };
 
 function rollMonth(now) {
-  if (state.mp.month !== monthKey(now)) { state.mp.month = monthKey(now); state.mp.points = 0; save(); }
+  if (state.mp.month !== monthKey(now)) { state.mp.month = monthKey(now); state.mp.points = 0; state.mp.claimed = 0; save(); }
 }
 
 function bonusFor(usedToday) { return usedToday < state.mp.bonusShows ? state.mp.bonus : 0; }
@@ -421,6 +423,7 @@ function cansText(bonus) {
 function renderMission(now) {
   rollMonth(now);
   const mp = state.mp, end = passEnd(now);
+  applyAutoMissions(now);
   for (const [id, k] of [['mpPoints', 'points'], ['mpGoal', 'goal'], ['mpPerShow', 'perShow'], ['mpBonus', 'bonus'], ['mpBonusShows', 'bonusShows'], ['mpMissions', 'missions']]) {
     if (document.activeElement !== $(id)) $(id).value = mp[k] || (k === 'perShow' || k === 'missions' ? '' : mp[k]);
   }
@@ -463,7 +466,8 @@ $('mpClaimBtn').onclick = () => {
   const n = clampInt($('mpClaim').value, 0, 99999, 0);
   if (!n) return;
   state.mp.points += n;
-  state.mp.missions = Math.max(0, state.mp.missions - n);
+  if (state.mp.auto) state.mp.claimed += n;
+  else state.mp.missions = Math.max(0, state.mp.missions - n);
   $('mpClaim').value = '';
   save(); render();
 };
@@ -478,10 +482,82 @@ $('canShow').onclick = () => {
   save(); renderHistory(); render();
 };
 
+// --- event schedule (Sekai-World's public copy of the game's master data) ---
+const EVENT_SRC = {
+  en: 'https://raw.githubusercontent.com/Sekai-World/sekai-master-db-en-diff/main/events.json',
+  jp: 'https://raw.githubusercontent.com/Sekai-World/sekai-master-db-diff/main/events.json',
+};
+const EVENTS_KEY = 'natburn.events';
+const DAY = 86400000;
+const MISSION_POINTS_PER_EVENT = 500;
+let schedule = (() => { try { return JSON.parse(localStorage.getItem(EVENTS_KEY)); } catch { return null; } })();
+
+async function refreshEvents() {
+  if (schedule && schedule.server === state.server && Date.now() - schedule.fetchedAt < 6 * 3600000) return;
+  try {
+    const res = await fetch(EVENT_SRC[state.server], { cache: 'no-cache' });
+    if (!res.ok) throw new Error(res.status);
+    const list = (await res.json())
+      .map(e => ({ id: e.id, name: e.name, start: e.startAt, end: e.aggregateAt }))
+      .filter(e => e.end - e.start >= 3 * DAY) // skips one-day test/collab events
+      .sort((a, b) => a.start - b.start)
+      .slice(-12);
+    schedule = { server: state.server, fetchedAt: Date.now(), list };
+    localStorage.setItem(EVENTS_KEY, JSON.stringify(schedule));
+  } catch { /* offline: keep the cached schedule */ }
+  render();
+}
+
+// Known events touching this month, plus an estimate of unannounced ones from the recent cadence.
+function monthEvents(now) {
+  if (!schedule?.list?.length || schedule.server !== state.server) return null;
+  const d = new Date(now), monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime(), monthEnd = passEnd(now);
+  const list = schedule.list;
+  const known = list.filter(e => e.end > monthStart && e.start < monthEnd);
+  const recent = list.slice(-6);
+  const gap = (recent.at(-1).start - recent[0].start) / Math.max(1, recent.length - 1);
+  let estimated = 0;
+  for (let t = list.at(-1).start + gap; t < monthEnd - 3 * DAY; t += gap) estimated++;
+  return { known, estimated };
+}
+
+function applyAutoMissions(now) {
+  const mp = state.mp, info = $('mpAutoInfo');
+  $('mpAuto').checked = mp.auto;
+  $('mpMissions').readOnly = mp.auto;
+  if (!mp.auto) { info.textContent = ''; return; }
+  const m = monthEvents(now);
+  if (!m) { info.textContent = 'Loading the event schedule…'; return; }
+  const total = (m.known.length + m.estimated) * MISSION_POINTS_PER_EVENT;
+  mp.missions = Math.max(0, total - mp.claimed);
+  const names = m.known.map(e => `${e.name} (ends ${fmtDate(e.end)})`).join(', ') || 'none announced yet';
+  info.textContent = `This month: ${names}${m.estimated ? ` + about ${m.estimated} more expected` : ''}. ` +
+    `${total.toLocaleString()} points total${mp.claimed ? `, ${mp.claimed.toLocaleString()} claimed` : ''}. ` +
+    'If your points already include claimed missions, take them off Points now and add them with the Add button below.';
+}
+
+const toLocalInput = t => { const d = new Date(t - new Date(t).getTimezoneOffset() * MIN); return d.toISOString().slice(0, 16); };
+
+// Points this event, keyed by event id so a new event starts from 0.
+function autoFillEvent(now) {
+  const list = schedule?.server === state.server ? schedule.list : null;
+  const cur = list?.find(e => e.start <= now && now < e.end) || list?.find(e => e.start > now);
+  $('evName').textContent = cur ? cur.name + (cur.start > now ? ' (starts ' + fmtDate(cur.start) + ')' : '') : '';
+  if (!cur || state.ev.eventId === cur.id) return;
+  state.ev.eventId = cur.id;
+  state.ev.end = toLocalInput(cur.end);
+  state.ev.points = 0;
+  save();
+}
+
+$('mpAuto').onchange = () => { state.mp.auto = $('mpAuto').checked; save(); render(); };
+$('server').onchange = () => { state.server = $('server').value; save(); refreshEvents(); };
+
 // --- event ---
 const evEnd = () => (state.ev.end ? new Date(state.ev.end).getTime() : null);
 
 function renderEvent(now) {
+  autoFillEvent(now);
   const ev = state.ev, end = evEnd();
   for (const [id, k] of [['evPoints', 'points'], ['evGoal', 'goal'], ['evPerShow', 'perShow']]) {
     if (document.activeElement !== $(id)) $(id).value = ev[k] || '';
@@ -524,6 +600,8 @@ renderHistory();
 render();
 scheduleNext();
 setInterval(render, 1000);
+refreshEvents();
+setInterval(refreshEvents, 3600000);
 document.addEventListener('visibilitychange', () => { if (!document.hidden) render(); });
 document.addEventListener('pointerdown', unlockAudio, { once: true });
 if ('serviceWorker' in navigator && location.protocol !== 'file:') navigator.serviceWorker.register('sw.js');

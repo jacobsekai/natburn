@@ -53,6 +53,8 @@
       <label>Points per show<input id="mpPerShow" type="number" min="0" inputmode="numeric" placeholder="from your last show"></label>
       <label>Daily bonus (Multi/Cheerful)<span class="pair"><input id="mpBonus" type="number" min="0" inputmode="numeric"> × <input id="mpBonusShows" type="number" min="0" max="20" inputmode="numeric"></span></label>
       <label class="wide">Event mission points still to come this month<input id="mpMissions" type="number" min="0" inputmode="numeric" placeholder="0"></label>
+      <label class="check wide"><input id="mpAuto" type="checkbox"> Fill from the event schedule (500 per event)</label>
+      <p id="mpAutoInfo" class="muted small wide"></p>
       <label class="wide">Claimed event mission points<span class="pair"><input id="mpClaim" type="number" min="0" inputmode="numeric" placeholder="amount"><button id="mpClaimBtn" type="button">Add</button></span></label>
     </div>
     <div class="status">
@@ -67,7 +69,7 @@
   </section>
 
   <section class="card event">
-    <h2>Event</h2>
+    <h2>Event<span id="evName" class="muted evName"></span></h2>
     <div class="grid2">
       <label class="wide">Event ends<input id="evEnd" type="datetime-local"></label>
       <label>Points now<input id="evPoints" type="number" min="0" inputmode="numeric"></label>
@@ -109,6 +111,10 @@
     <label class="check"><input id="sound" type="checkbox"> Play a sound</label>
     <label class="check"><input id="notify" type="checkbox"> System notification</label>
     <label class="check"><input id="capWarn" type="checkbox"> Also warn when energy hits the cap</label>
+
+    <label>Server (for the event schedule)
+      <select id="server"><option value="en">Global (EN)</option><option value="jp">Japan (JP)</option></select>
+    </label>
 
     <h3>Quiet hours</h3>
     <label class="check"><input id="quiet" type="checkbox"> No alarms while I sleep</label>
